@@ -1,13 +1,15 @@
 // EL CORAZON (El punto de ENTRADA)
 // Main.rs será pequeñito, limpio y elegante. El único trabajo es unir el motor y el servidor.
 
-// Le decimos a Rust que busque los otros dos archivos
+// Le decimos a Rust que busque los otros archivos
 
 mod engine;
 mod parser;
 mod server; // <- AVISAMSO QUE HAY UN PARSER
+mod storage;
 
 use engine::{Engine, DB_PATH};
+use storage::Storage;
 use std::process;
 use std::sync::{Arc, RwLock};
 use tracing_subscriber::EnvFilter;
@@ -38,8 +40,12 @@ fn main() {
         // 1. Tomamos el control absoluto (Escritura) para que nadie más modifique datos
         let mut db = db_for_shutdown.write().unwrap();
 
-        // 2. Obligamos al motor a guardar/compactar todo en el disco de forma segura
-        let _ = db.compact();
+        // 2. Pedimos al motor que persista el estado en disco antes de salir.
+        //    Se llama via el trait Storage para modelar la intención correcta:
+        //    shutdown = persistir estado, no necesariamente compactar inter-nivel.
+        //    En el LegacyEngine, Storage::flush delega a Engine::compact (rewrite del log).
+        //    En el LSM real (Phases 2-7) delegará a "MemTable -> L0 SSTable".
+        let _ = db.flush();
 
         tracing::info!("chronos: shutdown complete");
 

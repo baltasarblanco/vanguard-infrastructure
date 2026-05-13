@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 
+use crate::storage::Storage;
+
 pub const DB_PATH: &str = "chronos_v3.db";
 
 // Le decimos a Rust que esta estructura es pública
@@ -74,5 +76,101 @@ impl Engine {
             .open(DB_PATH)?;
         tracing::info!("chronos: compaction complete");
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Storage trait adapter for the legacy engine.
+//
+// The trait operates on byte slices and exposes `delete` / `flush` as first-class
+// methods. This impl bridges the byte-oriented API to the legacy String + magic-string-
+// tombstone implementation underneath. The new LSM engine (Phases 2–7) will implement
+// this same trait natively over bytes, without the conversions below.
+//
+// During the sprint, server.rs continues to call the concrete `Engine` methods directly;
+// this impl exists for compile-time validation that the legacy engine satisfies the
+// target API, and to allow future code paths to depend on `dyn Storage`.
+// ---------------------------------------------------------------------------
+impl Storage for Engine {
+    fn set(&mut self, key: &[u8], value: &[u8]) -> io::Result<()> {
+        let key_str = std::str::from_utf8(key)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let value_str = std::str::from_utf8(value)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        Engine::set(self, key_str, value_str)
+    }
+
+    fn get(&mut self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        let key_str = std::str::from_utf8(key)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        // Legacy semantics: a value equal to "__TOMBSTONE__" represents a deleted key.
+        // The new LSM (Decision 7 of CHOICES.md) replaces this with InternalValue::Tombstone.
+        match Engine::get(self, key_str) {
+            Some(v) if v == "__TOMBSTONE__" => Ok(None),
+            Some(v) => Ok(Some(v.as_bytes().to_vec())),
+            None => Ok(None),
+        }
+    }
+
+    fn delete(&mut self, key: &[u8]) -> io::Result<()> {
+        let key_str = std::str::from_utf8(key)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        Engine::set(self, key_str, "__TOMBSTONE__")
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Engine::compact(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Storage;
+    use std::fs;
+
+    /// Returns a per-process unique path so parallel `cargo test` runs do not collide.
+    fn unique_test_path() -> String {
+        format!("/tmp/chronos_storage_smoke_{}.db", std::process::id())
+    }
+
+    #[test]
+    fn legacy_engine_satisfies_storage_trait_contract() {
+        let path = unique_test_path();
+        let _ = fs::remove_file(&path);
+
+        let mut engine = Engine::new(&path).expect("engine should initialise on a fresh path");
+
+        // Set + get roundtrip through the trait surface.
+        Storage::set(&mut engine, b"key1", b"value1").expect("trait set should succeed");
+        assert_eq!(
+            Storage::get(&mut engine, b"key1").expect("trait get should succeed"),
+            Some(b"value1".to_vec()),
+            "live key should return Some(value) through the trait"
+        );
+
+        // Tombstone semantics: delete makes the key indistinguishable from never-set at the
+        // trait boundary, even though the legacy engine internally stores a magic-string value.
+        // This is the contract the adapter enforces (per Decision 7 of CHOICES.md).
+        Storage::delete(&mut engine, b"key1").expect("trait delete should succeed");
+        assert_eq!(
+            Storage::get(&mut engine, b"key1").expect("trait get should succeed"),
+            None,
+            "deleted key should be indistinguishable from never-set at the trait boundary"
+        );
+
+        // Never-set key also returns None — covers the third branch of the adapter's match.
+        assert_eq!(
+            Storage::get(&mut engine, b"ghost").expect("trait get should succeed"),
+            None,
+            "never-set key should return None"
+        );
+
+        // NOTE: `Storage::flush` is intentionally NOT exercised here. The legacy `compact()`
+        // it delegates to ignores the engine's `filepath` and renames to the hardcoded
+        // `DB_PATH` constant, which would touch a file outside the test's scope. This will
+        // be covered properly once the LSM engine has a configurable path (Phase 3+).
+
+        let _ = fs::remove_file(&path);
     }
 }
