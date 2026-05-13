@@ -4,11 +4,12 @@
 // Le decimos a Rust que busque los otros archivos
 
 mod engine;
+mod legacy_engine;
 mod parser;
 mod server; // <- AVISAMSO QUE HAY UN PARSER
 mod storage;
 
-use engine::{Engine, DB_PATH};
+use legacy_engine::{LegacyEngine, DB_PATH};
 use storage::Storage;
 use std::process;
 use std::sync::{Arc, RwLock};
@@ -23,8 +24,10 @@ fn main() {
 
     tracing::info!("chronos: starting up");
 
-    // 1. Instanciamos el Motor
-    let engine = Engine::new(DB_PATH).expect("Fallo crítico al iniciar la DB");
+    // 1. Instanciamos el Motor.
+    //    Durante el sprint 1.8 usamos LegacyEngine; el switch al nuevo `Engine` LSM
+    //    (declarado en `engine.rs` como esqueleto) ocurre en Phase 8.b al cierre del sprint.
+    let engine = LegacyEngine::new(DB_PATH).expect("Fallo crítico al iniciar la DB");
 
     // 2. Lo envolvemos en nuestra barrera de hilos
     let global_db = Arc::new(RwLock::new(engine));
@@ -43,7 +46,7 @@ fn main() {
         // 2. Pedimos al motor que persista el estado en disco antes de salir.
         //    Se llama via el trait Storage para modelar la intención correcta:
         //    shutdown = persistir estado, no necesariamente compactar inter-nivel.
-        //    En el LegacyEngine, Storage::flush delega a Engine::compact (rewrite del log).
+        //    En LegacyEngine, Storage::flush delega a LegacyEngine::compact (rewrite del log).
         //    En el LSM real (Phases 2-7) delegará a "MemTable -> L0 SSTable".
         let _ = db.flush();
 

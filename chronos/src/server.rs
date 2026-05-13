@@ -12,12 +12,14 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, RwLock};
 use std::thread;
 
-// Importamos el motor que acabamos de crear
-use crate::engine::Engine;
+// Importamos el motor que acabamos de crear.
+// Durante el sprint 1.8 el server sigue usando LegacyEngine; el switch al nuevo
+// `Engine` LSM ocurre en Phase 8.b cuando este último esté implementado.
+use crate::legacy_engine::LegacyEngine;
 use crate::parser::{self, Command}; // <---- IMPORTAMOS NUESTRO PARSER
 
 // Creamos un tipo de dato público para que sea fácil de escribir
-pub type Db = Arc<RwLock<Engine>>;
+pub type Db = Arc<RwLock<LegacyEngine>>;
 
 pub fn start_server(db: Db) {
     let addr = "127.0.0.1:8080";
