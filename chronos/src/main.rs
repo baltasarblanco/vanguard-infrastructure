@@ -5,6 +5,7 @@
 
 mod engine;
 mod legacy_engine;
+mod memtable;
 mod parser;
 mod server; // <- AVISAMSO QUE HAY UN PARSER
 mod storage;
